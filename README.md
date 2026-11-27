@@ -123,6 +123,14 @@ node linear_queries_developer.js user@example.com 60
 # e.g. on 17 Jul 2026, --last-months 6 → 1 Jan 2026 through 30 Jun 2026
 node linear_queries_developer.js user@example.com --last-months 6
 
+# Specific calendar year (for current year, covers Jan 1 through today)
+node linear_queries_developer.js user@example.com --year 2026
+node linear_queries_developer.js user@example.com --year 2025
+
+# Custom date range (YYYY-MM-DD; omitting --to runs through today)
+node linear_queries_developer.js user@example.com --from 2026-01-01
+node linear_queries_developer.js user@example.com --from 2026-01-01 --to 2026-06-30
+
 # All time (no date filter)
 node linear_queries_developer.js user@example.com all
 node linear_queries_developer.js user@example.com 0
@@ -146,10 +154,13 @@ node linear_queries_developer.js user@example.com --export
 | `user@example.com` | Developer email (required unless `USER_EMAIL` is set) |
 | `[days]` | Look back N days; use `all` or `0` for no date filter |
 | `--last-months N` | Last N fully completed calendar months (excludes current month) |
+| `--year YYYY` | Specific calendar year (`YYYY`); for the current year, runs Jan 1 through today |
+| `--from YYYY-MM-DD` | Start date (inclusive, local start of day) |
+| `--to YYYY-MM-DD` | End date (inclusive, local end of day; defaults to today if omitted) |
 | `--include-archived` | Include archived issues and comments |
 | `--export`, `--json` | Also save a JSON report |
 
-**Output:** `reports/activity_report_<user>_<date>.txt` (and optionally `.json`). With `--last-months`, the filename uses `last_N_months` instead of the date.
+**Output:** `reports/activity_report_<user>_<date>.txt` (and optionally `.json`). With `--last-months`, `--year`, or `--from`/`--to`, the filename includes the range slug (e.g. `last_6_months`, `2026`, or `2026-01-01_to_2026-06-30`) instead of today's date.
 
 ---
 

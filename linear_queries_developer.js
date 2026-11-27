@@ -50,6 +50,74 @@ function getLastCompletedMonthsRange(months) {
 }
 
 /**
+ * Date range for a calendar year.
+ * For the current year, bounds `until` to `now` (year-to-date).
+ */
+function getYearRange(year, now = new Date()) {
+  const currentYear = now.getFullYear();
+  if (!Number.isInteger(year) || year < 1970 || year > 9999) {
+    throw new Error(`Invalid year: ${year}. Use a 4-digit year (e.g. 2026).`);
+  }
+  if (year > currentYear) {
+    throw new Error(`Year ${year} is in the future (current year is ${currentYear}).`);
+  }
+  const since = new Date(year, 0, 1, 0, 0, 0, 0);
+  const isCurrentYear = year === currentYear;
+  const until = isCurrentYear
+    ? now
+    : new Date(year, 11, 31, 23, 59, 59, 999);
+  const rangeLabel = isCurrentYear
+    ? `Year ${year} (YTD: ${since.toLocaleDateString()} – ${until.toLocaleDateString()})`
+    : `Year ${year} (${since.toLocaleDateString()} – ${until.toLocaleDateString()})`;
+  return { since, until, rangeLabel, year, isCurrentYear };
+}
+
+/**
+ * Parse a YYYY-MM-DD string as local start-of-day or end-of-day Date.
+ */
+function parseIsoDateBoundary(dateStr, endOfDay = false) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) {
+    throw new Error(`Invalid date "${dateStr}". Expected YYYY-MM-DD (e.g. 2026-01-01).`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = endOfDay
+    ? new Date(year, month - 1, day, 23, 59, 59, 999)
+    : new Date(year, month - 1, day, 0, 0, 0, 0);
+
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    throw new Error(`Invalid calendar date "${dateStr}".`);
+  }
+  return date;
+}
+
+/**
+ * Fetch all pages from a paginated Linear connection query.
+ */
+async function fetchAllPages(fetchPage) {
+  const nodes = [];
+  let hasNextPage = true;
+  let after = null;
+
+  while (hasNextPage) {
+    const page = await fetchPage(after);
+    const pageNodes = page?.nodes || [];
+    nodes.push(...pageNodes);
+    hasNextPage = Boolean(page?.pageInfo?.hasNextPage);
+    after = page?.pageInfo?.endCursor ?? null;
+    if (pageNodes.length === 0 || !after) break;
+  }
+
+  return nodes;
+}
+
+/**
  * Get user activity including comments, reactions, and issue interactions
  * @param {string} userEmail - Email of the user to track
  * @param {Object} options - Optional filters
@@ -65,28 +133,18 @@ async function getUserActivity(userEmail, options = {}) {
     // First, find the user by email (with pagination to get all users)
     const userSpinner = createSpinner('Searching for user');
     userSpinner.start();
-    let user = null;
-    let hasNextPage = true;
-    let after = null;
-    const allUsers = [];
-    
-    // Fetch all users with pagination
-    while (hasNextPage) {
-      const usersResponse = await linearClient.users({
+    const allUsers = await fetchAllPages((after) =>
+      linearClient.users({
         first: 50,
         ...(after && { after }),
-      });
-      
-      allUsers.push(...usersResponse.nodes);
-      hasNextPage = usersResponse.pageInfo.hasNextPage;
-      after = usersResponse.pageInfo.endCursor;
-    }
+      })
+    );
     
     userSpinner.stop();
     console.log(`   Found ${allUsers.length} users in workspace`);
     
     // Try to find user by email (case-insensitive)
-    user = allUsers.find(u => 
+    let user = allUsers.find(u => 
       u.email && u.email.toLowerCase() === userEmail.toLowerCase()
     );
     
@@ -130,13 +188,16 @@ async function getUserActivity(userEmail, options = {}) {
     };
     applyDateBounds(commentsFilter, 'createdAt', since, until);
     
-    const comments = await linearClient.comments({
-      filter: commentsFilter,
-      first: limit,
-      ...(includeArchived && { includeArchived: true }),
-    });
+    const commentNodes = await fetchAllPages((after) =>
+      linearClient.comments({
+        filter: commentsFilter,
+        first: limit,
+        ...(after && { after }),
+        ...(includeArchived && { includeArchived: true }),
+      })
+    );
     
-    for (const comment of comments.nodes) {
+    for (const comment of commentNodes) {
       const issue = await comment.issue;
       activity.comments.push({
         id: comment.id,
@@ -151,12 +212,12 @@ async function getUserActivity(userEmail, options = {}) {
       });
     }
     commentsSpinner.stop();
-    console.log(`   Found ${comments.nodes.length} comment(s)`);
+    console.log(`   Found ${commentNodes.length} comment(s)`);
     
     // Get reactions by this user
     const reactionsSpinner = createSpinner('Fetching reactions');
     reactionsSpinner.start();
-    let reactions = { nodes: [] };
+    let reactionNodes = [];
     let reactionsByIssue = new Map();
     
     try {
@@ -164,13 +225,16 @@ async function getUserActivity(userEmail, options = {}) {
         user: { id: { eq: user.id } },
       };
       applyDateBounds(reactionsFilter, 'createdAt', since, until);
-      reactions = await linearClient.reactions({
-        filter: reactionsFilter,
-        first: limit,
-      });
+      reactionNodes = await fetchAllPages((after) =>
+        linearClient.reactions({
+          filter: reactionsFilter,
+          first: limit,
+          ...(after && { after }),
+        })
+      );
       
       // Group reactions by issue
-      for (const reaction of reactions.nodes) {
+      for (const reaction of reactionNodes) {
         const issue = await reaction.issue;
         if (issue) {
           if (!reactionsByIssue.has(issue.id)) {
@@ -259,15 +323,16 @@ async function getUserActivity(userEmail, options = {}) {
     };
     applyDateBounds(assignedFilter, 'updatedAt', since, until);
     
-    const assignedIssues = await linearClient.issues({
-      filter: assignedFilter,
-      first: limit,
-      ...(includeArchived && { includeArchived: true }),
-    });
+    const assignedIssueNodes = await fetchAllPages((after) =>
+      linearClient.issues({
+        filter: assignedFilter,
+        first: limit,
+        ...(after && { after }),
+        ...(includeArchived && { includeArchived: true }),
+      })
+    );
     
-    console.log(`   Found ${assignedIssues.nodes.length} assigned issue(s)`);
-    
-    for (const issue of assignedIssues.nodes) {
+    for (const issue of assignedIssueNodes) {
       const state = await issue.state;
       activity.issueAssignments.push({
         id: issue.id,
@@ -280,7 +345,7 @@ async function getUserActivity(userEmail, options = {}) {
       });
     }
     assignedSpinner.stop();
-    console.log(`   Found ${assignedIssues.nodes.length} assigned issue(s)`);
+    console.log(`   Found ${assignedIssueNodes.length} assigned issue(s)`);
     
     // Get issues created by user
     const createdSpinner = createSpinner('Fetching issues created by user');
@@ -290,15 +355,16 @@ async function getUserActivity(userEmail, options = {}) {
     };
     applyDateBounds(createdFilter, 'updatedAt', since, until);
     
-    const createdIssues = await linearClient.issues({
-      filter: createdFilter,
-      first: limit,
-      ...(includeArchived && { includeArchived: true }),
-    });
+    const createdIssueNodes = await fetchAllPages((after) =>
+      linearClient.issues({
+        filter: createdFilter,
+        first: limit,
+        ...(after && { after }),
+        ...(includeArchived && { includeArchived: true }),
+      })
+    );
     
-    console.log(`   Found ${createdIssues.nodes.length} created issue(s)`);
-    
-    for (const issue of createdIssues.nodes) {
+    for (const issue of createdIssueNodes) {
       activity.issueCreations.push({
         id: issue.id,
         title: issue.title,
@@ -310,18 +376,18 @@ async function getUserActivity(userEmail, options = {}) {
       });
     }
     createdSpinner.stop();
-    console.log(`   Found ${createdIssues.nodes.length} created issue(s)`);
+    console.log(`   Found ${createdIssueNodes.length} created issue(s)`);
     
     const mergedSpinner = createSpinner('Checking issues for merged PRs');
     mergedSpinner.start();
     let mergedPRCount = 0;
-    for (const issue of assignedIssues.nodes) {
+    for (const issue of assignedIssueNodes) {
       if (await hasMergedPR(issue)) {
         mergedPRCount++;
       }
     }
-    const assignedIssueIds = new Set(assignedIssues.nodes.map((i) => i.id));
-    for (const issue of createdIssues.nodes) {
+    const assignedIssueIds = new Set(assignedIssueNodes.map((i) => i.id));
+    for (const issue of createdIssueNodes) {
       if (!assignedIssueIds.has(issue.id) && (await hasMergedPR(issue))) {
         mergedPRCount++;
       }
@@ -400,9 +466,12 @@ function displayActivity(activity) {
 /**
  * Generate formatted text report
  */
-function generateTextReport(activity) {
+function generateTextReport(activity, dateRangeLabel = null) {
   let report = '\n' + '='.repeat(80) + '\n';
   report += `📈 ACTIVITY REPORT FOR ${activity.user.name.toUpperCase()}\n`;
+  if (dateRangeLabel) {
+    report += `📅 Date Range: ${dateRangeLabel}\n`;
+  }
   report += '='.repeat(80) + '\n';
   
   report += `\n📝 COMMENTS (${activity.comments.length}):\n`;
@@ -493,7 +562,7 @@ function generateTextReport(activity) {
 /**
  * Export activity to text file
  */
-async function exportActivityToText(activity, filename = null) {
+async function exportActivityToText(activity, filename = null, dateRangeLabel = null) {
   const fs = await import('fs/promises');
   const path = await import('path');
   
@@ -515,7 +584,7 @@ async function exportActivityToText(activity, filename = null) {
   // Ensure filename is in the reports directory
   const filepath = path.join(reportsDir, filename);
   
-  const report = generateTextReport(activity);
+  const report = generateTextReport(activity, dateRangeLabel);
   await fs.writeFile(filepath, report, 'utf8');
   return filepath;
 }
@@ -549,16 +618,127 @@ async function exportActivityToJSON(activity, filename = null) {
   return filepath;
 }
 
+/**
+ * Resolve date bounds, display label, and filename slug from CLI date options.
+ */
+function resolveDateRange({ lastMonths = null, year = null, fromStr = null, toStr = null, daysBack = 30, now = new Date() }) {
+  const activeModes = [
+    lastMonths !== null,
+    year !== null,
+    fromStr !== null || toStr !== null,
+  ].filter(Boolean).length;
+
+  if (activeModes > 1) {
+    throw new Error('Cannot combine --last-months, --year, and --from/--to. Pick one date range mode.');
+  }
+
+  if (lastMonths !== null) {
+    const range = getLastCompletedMonthsRange(lastMonths);
+    return {
+      since: range.since,
+      until: range.until,
+      dateRangeLabel: `Last ${lastMonths} completed month(s): ${range.rangeLabel}`,
+      rangeSlug: `last_${lastMonths}_months`,
+      logLines: [
+        `📅 Last ${lastMonths} completed month(s): ${range.rangeLabel}`,
+        `   (${range.since.toLocaleDateString()} → ${range.until.toLocaleDateString()})\n`,
+      ],
+    };
+  }
+
+  if (year !== null) {
+    const range = getYearRange(year, now);
+    return {
+      since: range.since,
+      until: range.until,
+      dateRangeLabel: range.rangeLabel,
+      rangeSlug: `${year}`,
+      logLines: [
+        `📅 ${range.rangeLabel}`,
+        `   (${range.since.toLocaleDateString()} → ${range.until.toLocaleDateString()})\n`,
+      ],
+    };
+  }
+
+  if (fromStr !== null || toStr !== null) {
+    const since = fromStr ? parseIsoDateBoundary(fromStr, false) : null;
+    const until = toStr ? parseIsoDateBoundary(toStr, true) : null;
+    if (since && until && since > until) {
+      throw new Error(`Invalid date range: --from (${fromStr}) is after --to (${toStr}).`);
+    }
+
+    let dateRangeLabel;
+    let rangeSlug;
+    if (since && until) {
+      dateRangeLabel = `${since.toLocaleDateString()} – ${until.toLocaleDateString()}`;
+      rangeSlug = `${fromStr}_to_${toStr}`;
+    } else if (since) {
+      dateRangeLabel = `From ${since.toLocaleDateString()} to today`;
+      rangeSlug = `from_${fromStr}`;
+    } else {
+      dateRangeLabel = `Through ${until.toLocaleDateString()}`;
+      rangeSlug = `to_${toStr}`;
+    }
+
+    return {
+      since,
+      until,
+      dateRangeLabel,
+      rangeSlug,
+      logLines: [`📅 Date Range: ${dateRangeLabel}\n`],
+    };
+  }
+
+  if (daysBack === null) {
+    return {
+      since: null,
+      until: null,
+      dateRangeLabel: 'All time',
+      rangeSlug: null,
+      logLines: ['📅 Fetching ALL activity (no date filter)\n'],
+    };
+  }
+
+  const since = new Date(now);
+  since.setDate(since.getDate() - daysBack);
+  const dateRangeLabel = `Last ${daysBack} days (since ${since.toLocaleDateString()})`;
+  return {
+    since,
+    until: null,
+    dateRangeLabel,
+    rangeSlug: null,
+    logLines: [`📅 Fetching activity from the last ${daysBack} days (since ${since.toLocaleDateString()})\n`],
+  };
+}
+
+function printUsage() {
+  console.error(
+    '   Usage: node linear_queries_developer.js [email] [days|all] ' +
+    '[--last-months N] [--year YYYY] [--from YYYY-MM-DD] [--to YYYY-MM-DD] ' +
+    '[--include-archived] [--export]'
+  );
+}
+
+function readNextFlagValue(args, index, flag) {
+  const value = args[index + 1];
+  if (!value || value.startsWith('--')) {
+    console.error(`❌ Missing value for ${flag}`);
+    printUsage();
+    process.exit(1);
+  }
+  return value;
+}
+
 // Main execution
 async function main() {
   const args = process.argv.slice(2);
 
   let userEmail = process.env.USER_EMAIL || null;
   let daysBack = 30;
-  let since = null;
-  let until = null;
-  let dateRangeLabel = null;
   let lastMonths = null;
+  let year = null;
+  let fromStr = null;
+  let toStr = null;
   let daysBackExplicit = false;
   let includeArchived =
     process.env.INCLUDE_ARCHIVED_ISSUES === '1' ||
@@ -568,13 +748,28 @@ async function main() {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
 
-    if (arg === '--last-months' && i + 1 < args.length) {
-      const months = parseInt(args[i + 1], 10);
-      if (isNaN(months) || months < 1) {
-        console.error(`❌ Invalid --last-months value: ${args[i + 1]}. Use a positive integer (e.g. 6).`);
+    if (arg === '--last-months') {
+      const raw = readNextFlagValue(args, i, arg);
+      const months = parseInt(raw, 10);
+      if (!/^\d+$/.test(raw) || months < 1) {
+        console.error(`❌ Invalid --last-months value: ${raw}. Use a positive integer (e.g. 6).`);
         process.exit(1);
       }
       lastMonths = months;
+      i++;
+    } else if (arg === '--year') {
+      const raw = readNextFlagValue(args, i, arg);
+      if (!/^\d{4}$/.test(raw)) {
+        console.error(`❌ Invalid --year value: ${raw}. Use a 4-digit year (e.g. 2026).`);
+        process.exit(1);
+      }
+      year = parseInt(raw, 10);
+      i++;
+    } else if (arg === '--from') {
+      fromStr = readNextFlagValue(args, i, arg);
+      i++;
+    } else if (arg === '--to') {
+      toStr = readNextFlagValue(args, i, arg);
       i++;
     } else if (arg === '--include-archived') {
       includeArchived = true;
@@ -582,20 +777,19 @@ async function main() {
       exportJson = true;
     } else if (arg.startsWith('--')) {
       console.error(`❌ Unknown option: ${arg}`);
-      console.error('   Usage: node linear_queries_developer.js [email] [days|all] [--last-months N] [--include-archived] [--export]');
+      printUsage();
       process.exit(1);
     } else if (arg.includes('@') || (!userEmail && isNaN(parseInt(arg, 10)) && arg.toLowerCase() !== 'all')) {
       // Treat as email (overrides USER_EMAIL)
       userEmail = arg;
-    } else if (!daysBackExplicit && !lastMonths) {
-      // Positional days / all (ignored if --last-months is set)
+    } else if (!daysBackExplicit) {
       if (arg.toLowerCase() === 'all' || arg === '0') {
         daysBack = null;
         daysBackExplicit = true;
       } else {
         const days = parseInt(arg, 10);
         if (isNaN(days)) {
-          console.error(`❌ Invalid days argument: ${arg}. Use a number, "all", or --last-months N`);
+          console.error(`❌ Invalid days argument: ${arg}. Use a number, "all", --last-months N, --year YYYY, or --from/--to`);
           process.exit(1);
         }
         daysBack = days;
@@ -607,30 +801,27 @@ async function main() {
   if (!userEmail) {
     console.error('❌ Please provide a user email as an argument:');
     console.error('   node linear_queries_developer.js user@example.com');
-    console.error('   node linear_queries_developer.js user@example.com --last-months 6');
+    console.error('   node linear_queries_developer.js user@example.com --year 2026');
+    console.error('   node linear_queries_developer.js user@example.com --from 2026-01-01 --to 2026-11-27');
     console.error('\n   Or set USER_EMAIL in your .env file');
     process.exit(1);
   }
 
-  if (lastMonths !== null) {
-    const range = getLastCompletedMonthsRange(lastMonths);
-    since = range.since;
-    until = range.until;
-    dateRangeLabel = `Last ${lastMonths} completed month(s): ${range.rangeLabel}`;
-    console.log(`📅 ${dateRangeLabel}`);
-    console.log(`   (${since.toLocaleDateString()} → ${until.toLocaleDateString()})\n`);
-  } else if (daysBack === null) {
-    since = null;
-    until = null;
-    dateRangeLabel = 'All time';
-    console.log('📅 Fetching ALL activity (no date filter)\n');
-  } else {
-    since = new Date();
-    since.setDate(since.getDate() - daysBack);
-    until = null;
-    dateRangeLabel = `Last ${daysBack} days (since ${since.toLocaleDateString()})`;
-    console.log(`📅 Fetching activity from the last ${daysBack} days (since ${since.toLocaleDateString()})\n`);
+  if (daysBackExplicit && (lastMonths !== null || year !== null || fromStr !== null || toStr !== null)) {
+    console.error('❌ Cannot combine positional [days|all] with --last-months, --year, or --from/--to.');
+    process.exit(1);
   }
+
+  let rangeInfo;
+  try {
+    rangeInfo = resolveDateRange({ lastMonths, year, fromStr, toStr, daysBack });
+  } catch (err) {
+    console.error(`❌ ${err.message}`);
+    process.exit(1);
+  }
+
+  const { since, until, dateRangeLabel, rangeSlug, logLines } = rangeInfo;
+  logLines.forEach((line) => console.log(line));
 
   if (includeArchived) {
     console.log('📦 Including archived issues in issues & comments queries (Linear includeArchived)\n');
@@ -659,14 +850,13 @@ async function main() {
     try {
       let textFilename = null;
       let jsonFilename = null;
-      if (lastMonths !== null) {
+      if (rangeSlug) {
         const userSlug = activity.user.email.split('@')[0].replace(/[^a-z0-9]/gi, '_');
-        const rangeSlug = `last_${lastMonths}_months`;
         textFilename = `activity_report_${userSlug}_${rangeSlug}.txt`;
         jsonFilename = `activity_report_${userSlug}_${rangeSlug}.json`;
       }
 
-      const reportFile = await exportActivityToText(activity, textFilename);
+      const reportFile = await exportActivityToText(activity, textFilename, dateRangeLabel);
 
       let jsonFile = null;
       if (exportJson) {
@@ -705,4 +895,8 @@ export {
   exportActivityToText,
   generateTextReport,
   getLastCompletedMonthsRange,
+  getYearRange,
+  parseIsoDateBoundary,
+  resolveDateRange,
+  fetchAllPages,
 };
