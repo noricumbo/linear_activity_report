@@ -119,6 +119,10 @@ Uses the last 30 days by default. You can also set `USER_EMAIL` in `.env` and ru
 # Last N days
 node linear_queries_developer.js user@example.com 60
 
+# Last N completed calendar months (excludes the current month)
+# e.g. on 17 Jul 2026, --last-months 6 → 1 Jan 2026 through 30 Jun 2026
+node linear_queries_developer.js user@example.com --last-months 6
+
 # All time (no date filter)
 node linear_queries_developer.js user@example.com all
 node linear_queries_developer.js user@example.com 0
@@ -141,10 +145,11 @@ node linear_queries_developer.js user@example.com --export
 |-----------------|-------------|
 | `user@example.com` | Developer email (required unless `USER_EMAIL` is set) |
 | `[days]` | Look back N days; use `all` or `0` for no date filter |
+| `--last-months N` | Last N fully completed calendar months (excludes current month) |
 | `--include-archived` | Include archived issues and comments |
 | `--export`, `--json` | Also save a JSON report |
 
-**Output:** `reports/activity_report_<user>_<date>.txt` (and optionally `.json`).
+**Output:** `reports/activity_report_<user>_<date>.txt` (and optionally `.json`). With `--last-months`, the filename uses `last_N_months` instead of the date.
 
 ---
 
@@ -154,6 +159,9 @@ node linear_queries_developer.js user@example.com --export
 |----------|--------|-------------|
 | `LINEAR_API_KEY` | Both | Personal API key (required unless using access token) |
 | `LINEAR_ACCESS_TOKEN` | Both | OAuth 2.0 access token (alternative to API key) |
+| `LINEAR_REQUEST_TIMEOUT_MS` | Both | Per-request timeout in ms (default: `30000`) |
+| `LINEAR_REQUEST_RETRIES` | Both | Retries after timeouts / 429 / 5xx / outage pages (default: `3`) |
+| `LINEAR_RETRY_BASE_MS` | Both | Base delay for exponential backoff between retries (default: `1000`) |
 | `TEAM_EMAILS` | Team report | Comma- or space-separated team emails |
 | `TEAM_DAYS_BACK` | Team report | Default lookback in days (default: 30) |
 | `TEAM_REPORT_ALL_CONFIRM` | Team report | Set to `1` or `yes` to skip `--all` confirmation in non-interactive environments |

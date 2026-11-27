@@ -1,21 +1,10 @@
 import 'dotenv/config';
-import { LinearClient } from '@linear/sdk';
 import fs from 'fs/promises';
 import path from 'path';
 import readline from 'node:readline/promises';
+import { createLinearClient } from './linear_client.js';
 
-// Load API key from environment variable
-const apiKey = process.env.LINEAR_API_KEY;
-const accessToken = process.env.LINEAR_ACCESS_TOKEN;
-
-if (!apiKey && !accessToken) {
-  throw new Error('Please set either LINEAR_API_KEY or LINEAR_ACCESS_TOKEN in your .env file');
-}
-
-// With Personal API Key or OAuth 2.0 Access Token
-const linearClient = apiKey 
-  ? new LinearClient({ apiKey })
-  : new LinearClient({ accessToken });
+const linearClient = createLinearClient();
 
 /**
  * Show loading spinner with timer

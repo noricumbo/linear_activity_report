@@ -1,19 +1,8 @@
 import 'dotenv/config';
-import { LinearClient } from '@linear/sdk';
 import { hasMergedPR } from './team_issues_report.js';
+import { createLinearClient } from './linear_client.js';
 
-// Load API key from environment variable
-const apiKey = process.env.LINEAR_API_KEY;
-const accessToken = process.env.LINEAR_ACCESS_TOKEN;
-
-if (!apiKey && !accessToken) {
-  throw new Error('Please set either LINEAR_API_KEY or LINEAR_ACCESS_TOKEN in your .env file');
-}
-
-// With Personal API Key or OAuth 2.0 Access Token
-const linearClient = apiKey 
-  ? new LinearClient({ apiKey })
-  : new LinearClient({ accessToken });
+const linearClient = createLinearClient();
 
 /**
  * Normalize line terminators to standard \n
@@ -30,15 +19,47 @@ function normalizeLineTerminators(text) {
 }
 
 /**
+ * Apply optional since/until bounds to a Linear filter field (e.g. createdAt, updatedAt)
+ */
+function applyDateBounds(filter, field, since, until) {
+  if (!since && !until) return;
+  filter[field] = {
+    ...(since && { gte: since }),
+    ...(until && { lte: until }),
+  };
+}
+
+/**
+ * Date range for the last N fully completed calendar months (excludes the current month).
+ * Example: on 17 Jul 2026 with N=6 → 1 Jan 2026 … 30 Jun 2026.
+ */
+function getLastCompletedMonthsRange(months) {
+  const now = new Date();
+  const since = new Date(now.getFullYear(), now.getMonth() - months, 1);
+  const until = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
+  const monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  const startLabel = `${monthNames[since.getMonth()]} ${since.getFullYear()}`;
+  const endLabel = `${monthNames[until.getMonth()]} ${until.getFullYear()}`;
+  const rangeLabel = startLabel === endLabel
+    ? startLabel
+    : `${startLabel} – ${endLabel}`;
+  return { since, until, rangeLabel, months };
+}
+
+/**
  * Get user activity including comments, reactions, and issue interactions
  * @param {string} userEmail - Email of the user to track
  * @param {Object} options - Optional filters
  * @param {Date} options.since - Only get activity since this date
+ * @param {Date} options.until - Only get activity until this date
  * @param {number} options.limit - Maximum number of results per query
  * @param {boolean} options.includeArchived - Linear `includeArchived` on issues and comments queries (default false)
  */
 async function getUserActivity(userEmail, options = {}) {
-  const { since, limit = 100, includeArchived = false } = options;
+  const { since, until, limit = 100, includeArchived = false } = options;
   
   try {
     // First, find the user by email (with pagination to get all users)
@@ -107,9 +128,7 @@ async function getUserActivity(userEmail, options = {}) {
     const commentsFilter = {
       user: { id: { eq: user.id } },
     };
-    if (since) {
-      commentsFilter.createdAt = { gte: since };
-    }
+    applyDateBounds(commentsFilter, 'createdAt', since, until);
     
     const comments = await linearClient.comments({
       filter: commentsFilter,
@@ -141,11 +160,12 @@ async function getUserActivity(userEmail, options = {}) {
     let reactionsByIssue = new Map();
     
     try {
+      const reactionsFilter = {
+        user: { id: { eq: user.id } },
+      };
+      applyDateBounds(reactionsFilter, 'createdAt', since, until);
       reactions = await linearClient.reactions({
-        filter: {
-          user: { id: { eq: user.id } },
-          ...(since && { createdAt: { gte: since } }),
-        },
+        filter: reactionsFilter,
         first: limit,
       });
       
@@ -237,9 +257,7 @@ async function getUserActivity(userEmail, options = {}) {
     const assignedFilter = {
       assignee: { id: { eq: user.id } },
     };
-    if (since) {
-      assignedFilter.updatedAt = { gte: since };
-    }
+    applyDateBounds(assignedFilter, 'updatedAt', since, until);
     
     const assignedIssues = await linearClient.issues({
       filter: assignedFilter,
@@ -270,9 +288,7 @@ async function getUserActivity(userEmail, options = {}) {
     const createdFilter = {
       creator: { id: { eq: user.id } },
     };
-    if (since) {
-      createdFilter.updatedAt = { gte: since };
-    }
+    applyDateBounds(createdFilter, 'updatedAt', since, until);
     
     const createdIssues = await linearClient.issues({
       filter: createdFilter,
@@ -324,10 +340,13 @@ async function getUserActivity(userEmail, options = {}) {
 /**
  * Display summary of user activity (minimal console output)
  */
-function displaySummary(activity) {
+function displaySummary(activity, dateRangeLabel = null) {
   console.log('\n' + '='.repeat(80));
   console.log(`📊 ACTIVITY SUMMARY FOR ${activity.user.name.toUpperCase()}`);
   console.log('='.repeat(80));
+  if (dateRangeLabel) {
+    console.log(`\n   Date Range: ${dateRangeLabel}`);
+  }
   console.log(`\n   Total Comments: ${activity.comments.length}`);
   console.log(`   Issue Interactions: ${activity.issueUpdates.length}`);
   console.log(`   Issues Created: ${activity.issueCreations.length}`);
@@ -532,80 +551,128 @@ async function exportActivityToJSON(activity, filename = null) {
 
 // Main execution
 async function main() {
-  // Get user email from command line or environment variable
-  const userEmail = process.argv[2] || process.env.USER_EMAIL;
-  
+  const args = process.argv.slice(2);
+
+  let userEmail = process.env.USER_EMAIL || null;
+  let daysBack = 30;
+  let since = null;
+  let until = null;
+  let dateRangeLabel = null;
+  let lastMonths = null;
+  let daysBackExplicit = false;
+  let includeArchived =
+    process.env.INCLUDE_ARCHIVED_ISSUES === '1' ||
+    process.env.INCLUDE_ARCHIVED_ISSUES === 'true';
+  let exportJson = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+
+    if (arg === '--last-months' && i + 1 < args.length) {
+      const months = parseInt(args[i + 1], 10);
+      if (isNaN(months) || months < 1) {
+        console.error(`❌ Invalid --last-months value: ${args[i + 1]}. Use a positive integer (e.g. 6).`);
+        process.exit(1);
+      }
+      lastMonths = months;
+      i++;
+    } else if (arg === '--include-archived') {
+      includeArchived = true;
+    } else if (arg === '--export' || arg === '--json') {
+      exportJson = true;
+    } else if (arg.startsWith('--')) {
+      console.error(`❌ Unknown option: ${arg}`);
+      console.error('   Usage: node linear_queries_developer.js [email] [days|all] [--last-months N] [--include-archived] [--export]');
+      process.exit(1);
+    } else if (arg.includes('@') || (!userEmail && isNaN(parseInt(arg, 10)) && arg.toLowerCase() !== 'all')) {
+      // Treat as email (overrides USER_EMAIL)
+      userEmail = arg;
+    } else if (!daysBackExplicit && !lastMonths) {
+      // Positional days / all (ignored if --last-months is set)
+      if (arg.toLowerCase() === 'all' || arg === '0') {
+        daysBack = null;
+        daysBackExplicit = true;
+      } else {
+        const days = parseInt(arg, 10);
+        if (isNaN(days)) {
+          console.error(`❌ Invalid days argument: ${arg}. Use a number, "all", or --last-months N`);
+          process.exit(1);
+        }
+        daysBack = days;
+        daysBackExplicit = true;
+      }
+    }
+  }
+
   if (!userEmail) {
     console.error('❌ Please provide a user email as an argument:');
-    console.error('   node linear_queries.js user@example.com');
+    console.error('   node linear_queries_developer.js user@example.com');
+    console.error('   node linear_queries_developer.js user@example.com --last-months 6');
     console.error('\n   Or set USER_EMAIL in your .env file');
     process.exit(1);
   }
-  
-  // Optional: Get activity since a specific date (e.g., last 30 days)
-  // Pass 0 or "all" to get all activity
-  const daysBackArg = process.argv[3];
-  let daysBack = 30;
-  let since = null;
-  
-  if (daysBackArg) {
-    if (daysBackArg.toLowerCase() === 'all' || daysBackArg === '0') {
-      daysBack = null;
-      console.log('📅 Fetching ALL activity (no date filter)\n');
-    } else {
-      daysBack = parseInt(daysBackArg);
-      if (isNaN(daysBack)) {
-        console.error(`❌ Invalid days argument: ${daysBackArg}. Use a number or "all"`);
-        process.exit(1);
-      }
-      since = new Date();
-      since.setDate(since.getDate() - daysBack);
-      console.log(`📅 Fetching activity from the last ${daysBack} days (since ${since.toLocaleDateString()})\n`);
-    }
+
+  if (lastMonths !== null) {
+    const range = getLastCompletedMonthsRange(lastMonths);
+    since = range.since;
+    until = range.until;
+    dateRangeLabel = `Last ${lastMonths} completed month(s): ${range.rangeLabel}`;
+    console.log(`📅 ${dateRangeLabel}`);
+    console.log(`   (${since.toLocaleDateString()} → ${until.toLocaleDateString()})\n`);
+  } else if (daysBack === null) {
+    since = null;
+    until = null;
+    dateRangeLabel = 'All time';
+    console.log('📅 Fetching ALL activity (no date filter)\n');
   } else {
     since = new Date();
     since.setDate(since.getDate() - daysBack);
+    until = null;
+    dateRangeLabel = `Last ${daysBack} days (since ${since.toLocaleDateString()})`;
     console.log(`📅 Fetching activity from the last ${daysBack} days (since ${since.toLocaleDateString()})\n`);
   }
-  
-  const includeArchived =
-    process.env.INCLUDE_ARCHIVED_ISSUES === '1' ||
-    process.env.INCLUDE_ARCHIVED_ISSUES === 'true' ||
-    process.argv.includes('--include-archived');
+
   if (includeArchived) {
     console.log('📦 Including archived issues in issues & comments queries (Linear includeArchived)\n');
   }
 
   try {
-    const activity = await getUserActivity(userEmail, { since, limit: 100, includeArchived });
-    
+    const activity = await getUserActivity(userEmail, { since, until, limit: 100, includeArchived });
+
     // Check if we got zero results but there might be activity outside the date range
-    const totalActivity = activity.comments.length + activity.issueUpdates.length + 
+    const totalActivity = activity.comments.length + activity.issueUpdates.length +
                          activity.issueCreations.length + activity.issueAssignments.length;
-    
-    if (totalActivity === 0 && since) {
+
+    if (totalActivity === 0 && (since || until)) {
       console.log('\n⚠️  No activity found in the specified date range.');
       console.log('   Try running without a date filter to see all activity:');
-      console.log(`   node linear_queries.js ${userEmail} all\n`);
+      console.log(`   node linear_queries_developer.js ${userEmail} all\n`);
     }
-    
+
     // Show summary in console
-    displaySummary(activity);
-    
+    displaySummary(activity, dateRangeLabel);
+
     // Show loading spinner while generating and saving report
     const spinner = createSpinner('Generating report');
     spinner.start();
-    
+
     try {
-      // Automatically save text report to file
-      const reportFile = await exportActivityToText(activity);
-      
-      // Optionally export to JSON
-      let jsonFile = null;
-      if (process.argv.includes('--export') || process.argv.includes('--json')) {
-        jsonFile = await exportActivityToJSON(activity);
+      let textFilename = null;
+      let jsonFilename = null;
+      if (lastMonths !== null) {
+        const userSlug = activity.user.email.split('@')[0].replace(/[^a-z0-9]/gi, '_');
+        const rangeSlug = `last_${lastMonths}_months`;
+        textFilename = `activity_report_${userSlug}_${rangeSlug}.txt`;
+        jsonFilename = `activity_report_${userSlug}_${rangeSlug}.json`;
       }
-      
+
+      const reportFile = await exportActivityToText(activity, textFilename);
+
+      let jsonFile = null;
+      if (exportJson) {
+        jsonFile = await exportActivityToJSON(activity, jsonFilename);
+      }
+
       spinner.stop();
       console.log(`\n✅ Report saved to: ${reportFile}`);
       if (jsonFile) {
@@ -623,10 +690,19 @@ async function main() {
 }
 
 // Run if this file is executed directly (not imported)
-const isMainModule = import.meta.url === `file://${process.argv[1]}` || 
+const isMainModule = import.meta.url === `file://${process.argv[1]}` ||
+                     process.argv[1]?.endsWith('linear_queries_developer.js') ||
                      process.argv[1]?.endsWith('linear_queries.js');
 if (isMainModule) {
   main();
 }
 
-export { getUserActivity, displayActivity, displaySummary, exportActivityToJSON, exportActivityToText, generateTextReport };
+export {
+  getUserActivity,
+  displayActivity,
+  displaySummary,
+  exportActivityToJSON,
+  exportActivityToText,
+  generateTextReport,
+  getLastCompletedMonthsRange,
+};
