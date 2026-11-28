@@ -4,7 +4,7 @@ A set of scripts to fetch and report on activity from [Linear](https://linear.ap
 
 ## What it does
 
-- **Team Issues Report** – Aggregate view of issues per developer (assigned, created, completed, estimated points, etc.)
+- **Team Issues Report** – Aggregate view of issues per developer (assigned, created, done, estimated points, etc.)
 - **Developer Activity Report** – Detailed activity for a single developer (comments, reactions, issues created/assigned)
 
 ## Setup
@@ -35,7 +35,7 @@ Both scripts print a summary to the console and save a text report under `report
 
 ### Team Issues Report (`team_issues_report.js`)
 
-Aggregates issue stats per developer: assigned, created, completed, estimated points, and total handled.
+Aggregates issue stats per developer: assigned, created, done, estimated points, and total handled.
 
 **Basic usage** — uses `TEAM_EMAILS` from `.env`:
 

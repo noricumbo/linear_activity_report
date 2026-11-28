@@ -116,7 +116,7 @@ async function getUserIssueStats(user, options = {}) {
     userEmail: user.email,
     assigned: 0,
     created: 0,
-    completed: 0,
+    done: 0,
     estimatedPoints: 0,
     totalHandled: 0,
   };
@@ -159,14 +159,14 @@ async function getUserIssueStats(user, options = {}) {
   
   stats.assigned = assignedCount;
   
-  // Check assigned issues for completed status and sum estimated points
-  let completedCount = 0;
+  // Check assigned issues for Done status and sum estimated points
+  let doneCount = 0;
   let estimatedPoints = 0;
   for (const issue of assignedIssuesList) {
-    // Check if issue is completed
+    // Check if issue is marked as Done
     const state = await issue.state;
-    if (state && (state.name === 'Done' || state.name === 'Completed' || state.name === 'Merged' || state.name === 'Canceled')) {
-      completedCount++;
+    if (state?.name === 'Done') {
+      doneCount++;
     }
     // Sum estimated points
     try {
@@ -217,14 +217,14 @@ async function getUserIssueStats(user, options = {}) {
   
   stats.created = createdCount;
   
-  // Check created issues for completed status and estimated points (avoid double counting if same issue)
+  // Check created issues for Done status and estimated points (avoid double counting if same issue)
   const checkedIssueIds = new Set(assignedIssuesList.map(i => i.id));
   for (const issue of createdIssuesList) {
     if (!checkedIssueIds.has(issue.id)) {
-      // Check if issue is completed
+      // Check if issue is marked as Done
       const state = await issue.state;
-      if (state && (state.name === 'Done' || state.name === 'Completed' || state.name === 'Merged' || state.name === 'Canceled')) {
-        completedCount++;
+      if (state?.name === 'Done') {
+        doneCount++;
       }
       // Sum estimated points (only if not already counted from assigned issues)
       try {
@@ -238,7 +238,7 @@ async function getUserIssueStats(user, options = {}) {
     }
   }
   
-  stats.completed = completedCount;
+  stats.done = doneCount;
   stats.estimatedPoints = estimatedPoints;
   
   // Total handled = assigned + created (we'll deduplicate if needed)
@@ -330,7 +330,7 @@ async function generateTeamIssuesReport(teamEmails = null, options = {}) {
       totalDevelopers: teamStats.length,
       totalIssuesAssigned: teamStats.reduce((sum, s) => sum + s.assigned, 0),
       totalIssuesCreated: teamStats.reduce((sum, s) => sum + s.created, 0),
-      totalIssuesCompleted: teamStats.reduce((sum, s) => sum + s.completed, 0),
+      totalIssuesDone: teamStats.reduce((sum, s) => sum + s.done, 0),
       totalEstimatedPoints: teamStats.reduce((sum, s) => sum + s.estimatedPoints, 0),
       totalIssuesHandled: teamStats.reduce((sum, s) => sum + s.totalHandled, 0),
     },
@@ -355,7 +355,7 @@ function displayReport(report) {
   console.log(`   Total Developers: ${report.summary.totalDevelopers}`);
   console.log(`   Total Issues Assigned: ${report.summary.totalIssuesAssigned}`);
   console.log(`   Total Issues Created: ${report.summary.totalIssuesCreated}`);
-  console.log(`   Total Issues Completed: ${report.summary.totalIssuesCompleted}`);
+  console.log(`   Total Issues Done: ${report.summary.totalIssuesDone}`);
   console.log(`   Total Estimated Points: ${report.summary.totalEstimatedPoints}`);
   console.log(`   Total Issues Handled: ${report.summary.totalIssuesHandled}`);
   console.log('');
@@ -379,7 +379,7 @@ function displayReport(report) {
     'Developer Name'.padEnd(maxNameLength + 2) + 
     'Assigned'.padStart(12) + 
     'Created'.padStart(12) + 
-    'Completed'.padStart(12) + 
+    'Done'.padStart(12) + 
     'Est. Points'.padStart(12) + 
     'Total'.padStart(12)
   );
@@ -391,7 +391,7 @@ function displayReport(report) {
       stats.userName.padEnd(maxNameLength + 2) + 
       stats.assigned.toString().padStart(12) + 
       stats.created.toString().padStart(12) + 
-      stats.completed.toString().padStart(12) + 
+      stats.done.toString().padStart(12) + 
       stats.estimatedPoints.toString().padStart(12) + 
       stats.totalHandled.toString().padStart(12)
     );
@@ -400,7 +400,7 @@ function displayReport(report) {
   // Calculate totals
   const totalAssigned = report.teamStats.reduce((sum, s) => sum + s.assigned, 0);
   const totalCreated = report.teamStats.reduce((sum, s) => sum + s.created, 0);
-  const totalCompleted = report.teamStats.reduce((sum, s) => sum + s.completed, 0);
+  const totalDone = report.teamStats.reduce((sum, s) => sum + s.done, 0);
   const totalEstimatedPoints = report.teamStats.reduce((sum, s) => sum + s.estimatedPoints, 0);
   const totalHandled = report.teamStats.reduce((sum, s) => sum + s.totalHandled, 0);
   
@@ -410,7 +410,7 @@ function displayReport(report) {
     'TOTAL'.padEnd(maxNameLength + 2) + 
     totalAssigned.toString().padStart(12) + 
     totalCreated.toString().padStart(12) + 
-    totalCompleted.toString().padStart(12) + 
+    totalDone.toString().padStart(12) + 
     totalEstimatedPoints.toString().padStart(12) + 
     totalHandled.toString().padStart(12)
   );
@@ -436,7 +436,7 @@ function generateTextReport(report) {
   text += `   Total Developers: ${report.summary.totalDevelopers}\n`;
   text += `   Total Issues Assigned: ${report.summary.totalIssuesAssigned}\n`;
   text += `   Total Issues Created: ${report.summary.totalIssuesCreated}\n`;
-  text += `   Total Issues Completed: ${report.summary.totalIssuesCompleted}\n`;
+  text += `   Total Issues Done: ${report.summary.totalIssuesDone}\n`;
   text += `   Total Estimated Points: ${report.summary.totalEstimatedPoints}\n`;
   text += `   Total Issues Handled: ${report.summary.totalIssuesHandled}\n`;
   text += '\n';
@@ -460,7 +460,7 @@ function generateTextReport(report) {
     'Developer Name'.padEnd(maxNameLength + 2) + 
     'Assigned'.padStart(12) + 
     'Created'.padStart(12) + 
-    'Completed'.padStart(12) + 
+    'Done'.padStart(12) + 
     'Est. Points'.padStart(12) + 
     'Total'.padStart(12) + 
     '\n';
@@ -472,7 +472,7 @@ function generateTextReport(report) {
       stats.userName.padEnd(maxNameLength + 2) + 
       stats.assigned.toString().padStart(12) + 
       stats.created.toString().padStart(12) + 
-      stats.completed.toString().padStart(12) + 
+      stats.done.toString().padStart(12) + 
       stats.estimatedPoints.toString().padStart(12) + 
       stats.totalHandled.toString().padStart(12) + 
       '\n';
@@ -481,7 +481,7 @@ function generateTextReport(report) {
   // Calculate totals
   const totalAssigned = report.teamStats.reduce((sum, s) => sum + s.assigned, 0);
   const totalCreated = report.teamStats.reduce((sum, s) => sum + s.created, 0);
-  const totalCompleted = report.teamStats.reduce((sum, s) => sum + s.completed, 0);
+  const totalDone = report.teamStats.reduce((sum, s) => sum + s.done, 0);
   const totalEstimatedPoints = report.teamStats.reduce((sum, s) => sum + s.estimatedPoints, 0);
   const totalHandled = report.teamStats.reduce((sum, s) => sum + s.totalHandled, 0);
   
@@ -491,7 +491,7 @@ function generateTextReport(report) {
     'TOTAL'.padEnd(maxNameLength + 2) + 
     totalAssigned.toString().padStart(12) + 
     totalCreated.toString().padStart(12) + 
-    totalCompleted.toString().padStart(12) + 
+    totalDone.toString().padStart(12) + 
     totalEstimatedPoints.toString().padStart(12) + 
     totalHandled.toString().padStart(12) + 
     '\n';
