@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import readline from 'node:readline/promises';
 import { createLinearClient } from './linear_client.js';
+import { getYearRange } from './date_utils.js';
 
 const linearClient = createLinearClient();
 
@@ -248,24 +249,30 @@ async function getUserIssueStats(user, options = {}) {
 }
 
 /**
+ * Format a date range object for console/file report headers
+ */
+function formatDateRangeLabel({ since, until, monthName, rangeLabel } = {}) {
+  if (rangeLabel) return rangeLabel;
+  if (monthName) return monthName;
+  if (since && until) {
+    return `${new Date(since).toLocaleDateString()} to ${new Date(until).toLocaleDateString()}`;
+  }
+  if (since) {
+    return `Since ${new Date(since).toLocaleDateString()}`;
+  }
+  return 'All time';
+}
+
+/**
  * Generate team issues report
  */
 async function generateTeamIssuesReport(teamEmails = null, options = {}) {
-  const { since, until, limit = 250, monthName } = options;
+  const { since, until, limit = 250, monthName, rangeLabel } = options;
   
   console.log('\n' + '='.repeat(80));
   console.log('📊 TEAM ISSUES REPORT');
   console.log('='.repeat(80));
-  
-  if (monthName) {
-    console.log(`📅 Date Range: ${monthName}\n`);
-  } else if (since && until) {
-    console.log(`📅 Date Range: ${since.toLocaleDateString()} to ${until.toLocaleDateString()}\n`);
-  } else if (since) {
-    console.log(`📅 Date Range: Since ${since.toLocaleDateString()}\n`);
-  } else {
-    console.log('📅 Date Range: All time\n');
-  }
+  console.log(`📅 Date Range: ${formatDateRangeLabel({ since, until, monthName, rangeLabel })}\n`);
   
   // Get all users
   const allUsers = await getAllUsers();
@@ -316,6 +323,7 @@ async function generateTeamIssuesReport(teamEmails = null, options = {}) {
       since: since ? since.toISOString() : null,
       until: until ? until.toISOString() : null,
       monthName: monthName || null,
+      rangeLabel: rangeLabel || null,
     },
     teamStats,
     summary: {
@@ -339,15 +347,7 @@ function displayReport(report) {
   console.log('📊 TEAM ISSUES REPORT');
   console.log('='.repeat(80));
   console.log(`Generated: ${new Date(report.generatedAt).toLocaleString()}`);
-  if (report.dateRange.monthName) {
-    console.log(`Date Range: ${report.dateRange.monthName}`);
-  } else if (report.dateRange.since && report.dateRange.until) {
-    console.log(`Date Range: ${new Date(report.dateRange.since).toLocaleDateString()} to ${new Date(report.dateRange.until).toLocaleDateString()}`);
-  } else if (report.dateRange.since) {
-    console.log(`Date Range: Since ${new Date(report.dateRange.since).toLocaleDateString()}`);
-  } else {
-    console.log('Date Range: All time');
-  }
+  console.log(`Date Range: ${formatDateRangeLabel(report.dateRange)}`);
   console.log('='.repeat(80) + '\n');
   
   // Display summary
@@ -428,15 +428,7 @@ function generateTextReport(report) {
   text += '📊 TEAM ISSUES REPORT\n';
   text += '='.repeat(80) + '\n';
   text += `Generated: ${new Date(report.generatedAt).toLocaleString()}\n`;
-  if (report.dateRange.monthName) {
-    text += `Date Range: ${report.dateRange.monthName}\n`;
-  } else if (report.dateRange.since && report.dateRange.until) {
-    text += `Date Range: ${new Date(report.dateRange.since).toLocaleDateString()} to ${new Date(report.dateRange.until).toLocaleDateString()}\n`;
-  } else if (report.dateRange.since) {
-    text += `Date Range: Since ${new Date(report.dateRange.since).toLocaleDateString()}\n`;
-  } else {
-    text += 'Date Range: All time\n';
-  }
+  text += `Date Range: ${formatDateRangeLabel(report.dateRange)}\n`;
   text += '='.repeat(80) + '\n\n';
   
   // Summary
@@ -698,14 +690,17 @@ async function confirmWorkspaceWideReport(skipPrompt) {
 // Main execution
 async function main() {
   // Parse command line arguments
-  // Usage: node team_issues_report.js [email1] [email2] ... [--days N] [--all] [--export] [--yes]
+  // Usage: node team_issues_report.js [email1] [email2] ... [--days N] [--month MONTH] [--year YYYY] [--all] [--export] [--yes]
   const args = process.argv.slice(2);
   
   let teamEmails = [];
   let daysBack = 30;
+  let daysExplicit = false;
   let since = null;
   let until = null;
   let monthName = null;
+  let year = null;
+  let rangeLabel = null;
   let useAllUsers = false;
   let exportJson = false;
   let skipAllConfirm = false;
@@ -725,7 +720,7 @@ async function main() {
   
   // Check for default days in .env file
   const envDaysBack = process.env.TEAM_DAYS_BACK;
-  if (envDaysBack && !args.includes('--days') && !args.includes('--month')) {
+  if (envDaysBack && !args.includes('--days') && !args.includes('--month') && !args.includes('--year')) {
     const parsedDays = parseInt(envDaysBack);
     if (!isNaN(parsedDays)) {
       daysBack = parsedDays;
@@ -740,8 +735,12 @@ async function main() {
     if (arg === '--all') {
       useAllUsers = true;
       teamEmails = []; // Clear emails when using --all
-    } else if (arg === '--month' && i + 1 < args.length) {
+    } else if (arg === '--month') {
       const monthInput = args[i + 1];
+      if (!monthInput || monthInput.startsWith('--')) {
+        console.error('❌ Missing value for --month');
+        process.exit(1);
+      }
       const monthInfo = parseMonthInput(monthInput);
       if (!monthInfo) {
         console.error(`❌ Invalid month argument: ${monthInput}`);
@@ -753,19 +752,40 @@ async function main() {
       until = endDate;
       monthName = formatMonthName(monthInfo.month, monthInfo.year);
       i++; // Skip next argument
-    } else if (arg === '--days' && i + 1 < args.length) {
-      const days = parseInt(args[i + 1]);
+    } else if (arg === '--year') {
+      const rawYear = args[i + 1];
+      if (!rawYear || rawYear.startsWith('--')) {
+        console.error('❌ Missing value for --year');
+        process.exit(1);
+      }
+      if (!/^\d{4}$/.test(rawYear)) {
+        console.error(`❌ Invalid --year value: ${rawYear}. Use a 4-digit year (e.g. 2026).`);
+        process.exit(1);
+      }
+      year = parseInt(rawYear, 10);
+      i++; // Skip next argument
+    } else if (arg === '--days') {
+      const rawDays = args[i + 1];
+      if (!rawDays || rawDays.startsWith('--')) {
+        console.error('❌ Missing value for --days');
+        process.exit(1);
+      }
+      const days = parseInt(rawDays, 10);
       if (isNaN(days)) {
-        console.error(`❌ Invalid days argument: ${args[i + 1]}`);
+        console.error(`❌ Invalid days argument: ${rawDays}`);
         process.exit(1);
       }
       daysBack = days;
+      daysExplicit = true;
       i++; // Skip next argument
     } else if (arg === '--export' || arg === '--json') {
       exportJson = true;
     } else if (arg === '--yes' || arg === '-y') {
       skipAllConfirm = true;
-    } else if (!arg.startsWith('--')) {
+    } else if (arg.startsWith('--')) {
+      console.error(`❌ Unknown option: ${arg}`);
+      process.exit(1);
+    } else {
       // Command line emails override .env emails
       if (emailsFromEnv) {
         console.log('📧 Overriding .env emails with command line arguments');
@@ -776,11 +796,34 @@ async function main() {
     }
   }
   
+  const dateModesCount = [
+    monthName !== null,
+    year !== null,
+    daysExplicit,
+  ].filter(Boolean).length;
+  if (dateModesCount > 1) {
+    console.error('❌ Cannot combine --month, --year, and --days. Pick one date range option.');
+    process.exit(1);
+  }
+
   // Determine date range
   if (monthName) {
     // Month range is already set above
+    rangeLabel = monthName;
     console.log(`📅 Fetching issues for ${monthName}\n`);
-  } else if (daysBack === 0 || (args.includes('all') && !args.includes('--days'))) {
+  } else if (year !== null) {
+    try {
+      const yearRange = getYearRange(year);
+      since = yearRange.since;
+      until = yearRange.until;
+      rangeLabel = yearRange.rangeLabel;
+      console.log(`📅 ${rangeLabel}`);
+      console.log(`   (${since.toLocaleDateString()} → ${until.toLocaleDateString()})\n`);
+    } catch (err) {
+      console.error(`❌ ${err.message}`);
+      process.exit(1);
+    }
+  } else if (daysBack === 0 || (args.includes('all') && !daysExplicit)) {
     since = null;
     until = null;
     console.log('📅 Fetching ALL issues (no date filter)\n');
@@ -801,7 +844,7 @@ async function main() {
     console.log('  2. Use --all to report on all users (interactive confirmation; or --yes / TEAM_REPORT_ALL_CONFIRM=1)');
     console.log('  3. Provide email addresses as command line arguments');
     console.log('\nUsage:');
-    console.log('  node team_issues_report.js [email1] [email2] ... [--days N] [--month MONTH] [--all] [--export] [--yes]');
+    console.log('  node team_issues_report.js [email1] [email2] ... [--days N] [--month MONTH] [--year YYYY] [--all] [--export] [--yes]');
     console.log('\nExamples:');
     console.log('  node team_issues_report.js developer1@example.com developer2@example.com');
     console.log('  node team_issues_report.js developer1@example.com --days 60');
@@ -809,6 +852,7 @@ async function main() {
     console.log('  node team_issues_report.js --all --month October');
     console.log('  node team_issues_report.js --all --month "October 2024"');
     console.log('  node team_issues_report.js --all --month 10/2024');
+    console.log('  node team_issues_report.js --all --year 2026');
     console.log('  node team_issues_report.js --all --export');
     console.log('  node team_issues_report.js --all --yes   # skip confirmation (automation)');
     console.log('\nMonth formats supported:');
@@ -829,7 +873,7 @@ async function main() {
   }
   
   try {
-    const report = await generateTeamIssuesReport(emailsToUse, { since, until, monthName, limit: 250 });
+    const report = await generateTeamIssuesReport(emailsToUse, { since, until, monthName, rangeLabel, limit: 250 });
     
     if (!report) {
       console.error('❌ Failed to generate report');
@@ -844,7 +888,7 @@ async function main() {
     spinner.start();
     
     try {
-      // Generate filename with month if applicable
+      // Generate filename with month or year slug if applicable
       let textFilename = null;
       let jsonFilename = null;
       if (monthName) {
@@ -852,6 +896,11 @@ async function main() {
         textFilename = `team_issues_report_${monthSlug}.txt`;
         if (exportJson) {
           jsonFilename = `team_issues_report_${monthSlug}.json`;
+        }
+      } else if (year !== null) {
+        textFilename = `team_issues_report_${year}.txt`;
+        if (exportJson) {
+          jsonFilename = `team_issues_report_${year}.json`;
         }
       }
       

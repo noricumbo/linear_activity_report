@@ -60,6 +60,10 @@ node team_issues_report.js --month "December 2025"
 node team_issues_report.js --month Oct
 node team_issues_report.js --month 10/2024
 
+# Specific calendar year (for current year, covers Jan 1 through today)
+node team_issues_report.js --year 2026
+node team_issues_report.js --year 2025
+
 # All time (no date filter)
 node team_issues_report.js all
 ```
@@ -92,12 +96,13 @@ node team_issues_report.js dev1@example.com dev2@example.com --month "November 2
 | `[email ...]` | Team member emails (overrides `TEAM_EMAILS`) |
 | `--days N` | Look back N days from today |
 | `--month MONTH` | Filter to a calendar month (`October`, `Oct`, `10`, `2024-10`, `October 2024`, `10/2024`) |
+| `--year YYYY` | Filter to a calendar year (`YYYY`); for the current year, runs Jan 1 through today |
 | `all` | No date filter (all time) |
 | `--all` | Include every workspace user instead of a team list |
 | `--yes`, `-y` | Skip the `--all` confirmation prompt |
 | `--export`, `--json` | Also save a JSON report |
 
-**Output:** `reports/team_issues_report_<date>.txt` (and optionally `.json`). When using `--month`, the filename includes the month slug (e.g. `team_issues_report_december_2025.txt`).
+**Output:** `reports/team_issues_report_<date>.txt` (and optionally `.json`). When using `--month` or `--year`, the filename includes the slug (e.g. `team_issues_report_december_2025.txt` or `team_issues_report_2026.txt`).
 
 ---
 
