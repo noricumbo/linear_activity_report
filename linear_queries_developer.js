@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import { hasMergedPR } from './team_issues_report.js';
 import { createLinearClient } from './linear_client.js';
 
 const linearClient = createLinearClient();
@@ -177,7 +176,7 @@ async function getUserActivity(userEmail, options = {}) {
       issueUpdates: [],
       issueCreations: [],
       issueAssignments: [],
-      withMergedPRs: 0,
+      markedAsDone: 0,
     };
     
     // Get all comments by this user
@@ -332,8 +331,10 @@ async function getUserActivity(userEmail, options = {}) {
       })
     );
     
+    const assignedStates = new Map();
     for (const issue of assignedIssueNodes) {
       const state = await issue.state;
+      assignedStates.set(issue.id, state?.name);
       activity.issueAssignments.push({
         id: issue.id,
         title: issue.title,
@@ -378,23 +379,25 @@ async function getUserActivity(userEmail, options = {}) {
     createdSpinner.stop();
     console.log(`   Found ${createdIssueNodes.length} created issue(s)`);
     
-    const mergedSpinner = createSpinner('Checking issues for merged PRs');
-    mergedSpinner.start();
-    let mergedPRCount = 0;
-    for (const issue of assignedIssueNodes) {
-      if (await hasMergedPR(issue)) {
-        mergedPRCount++;
+    const doneSpinner = createSpinner('Counting issues marked as Done');
+    doneSpinner.start();
+    let doneCount = 0;
+    for (const stateName of assignedStates.values()) {
+      if (stateName === 'Done') {
+        doneCount++;
       }
     }
-    const assignedIssueIds = new Set(assignedIssueNodes.map((i) => i.id));
     for (const issue of createdIssueNodes) {
-      if (!assignedIssueIds.has(issue.id) && (await hasMergedPR(issue))) {
-        mergedPRCount++;
+      if (!assignedStates.has(issue.id)) {
+        const state = await issue.state;
+        if (state?.name === 'Done') {
+          doneCount++;
+        }
       }
     }
-    mergedSpinner.stop();
-    console.log(`   Found ${mergedPRCount} issue(s) with merged PR(s) (assigned + created, deduplicated)`);
-    activity.withMergedPRs = mergedPRCount;
+    doneSpinner.stop();
+    console.log(`   Found ${doneCount} issue(s) marked as Done (assigned + created, deduplicated)`);
+    activity.markedAsDone = doneCount;
     
     return activity;
   } catch (error) {
@@ -417,7 +420,7 @@ function displaySummary(activity, dateRangeLabel = null) {
   console.log(`   Issue Interactions: ${activity.issueUpdates.length}`);
   console.log(`   Issues Created: ${activity.issueCreations.length}`);
   console.log(`   Issues Assigned: ${activity.issueAssignments.length}`);
-  console.log(`   Issues with merged PRs: ${activity.withMergedPRs}`);
+  console.log(`   Issues marked as Done: ${activity.markedAsDone}`);
   console.log('='.repeat(80) + '\n');
 }
 
@@ -553,7 +556,7 @@ function generateTextReport(activity, dateRangeLabel = null) {
   report += `   Issue Interactions: ${activity.issueUpdates.length}\n`;
   report += `   Issues Created: ${activity.issueCreations.length}\n`;
   report += `   Issues Assigned: ${activity.issueAssignments.length}\n`;
-  report += `   Issues with merged PRs: ${activity.withMergedPRs}\n`;
+  report += `   Issues marked as Done: ${activity.markedAsDone}\n`;
   report += '='.repeat(80) + '\n';
   
   return report;

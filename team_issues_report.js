@@ -104,141 +104,6 @@ function findUsersByEmails(allUsers, emails) {
 }
 
 /**
- * Check if an issue has at least one merged PR
- * 
- * Detection method:
- * 1. Checks issue attachments (created by GitHub/GitLab integration when PRs are linked)
- * 2. Looks for PR attachments by checking URL patterns (/pull/, /merge_requests/)
- * 3. Checks attachment metadata for merged status (metadata.state, metadata.merged, metadata.status)
- * 4. Fallback: If metadata unavailable, uses heuristic - checks if issue is "Done"/"Completed"/"Merged" AND has PR attachment
- * 
- * NOTE: This does NOT use:
- * - Issue labels (we could add support for a "merged" label if you use one)
- * - Issue status alone (only as fallback heuristic)
- * 
- * To debug what metadata is available, set DEBUG_PR_METADATA=true in .env
- */
-async function hasMergedPR(issue) {
-  try {
-    // Get attachments for the issue
-    const attachments = await issue.attachments();
-    
-    if (!attachments || attachments.nodes.length === 0) {
-      return false;
-    }
-    
-    const debugMode = process.env.DEBUG_PR_METADATA === 'true';
-    
-    // Check each attachment to see if it's a merged PR
-    for (const attachment of attachments.nodes) {
-      try {
-        // Linear attachments for PRs typically have a subtype or metadata
-        // Check if it's a pull request attachment
-        const attachmentData = await attachment;
-        
-        if (!attachmentData) {
-          continue;
-        }
-        
-        // PR attachments in Linear usually have metadata indicating they're PRs
-        // and we can check if they're merged through the metadata
-        const metadata = attachmentData.metadata;
-        const url = attachmentData.url || '';
-        const subtitle = attachmentData.subtitle || '';
-        const title = attachmentData.title || '';
-        const subtype = attachmentData.subtype || '';
-        
-        // Debug: Log attachment info if debug mode is enabled
-        if (debugMode) {
-          console.log(`\n[DEBUG] Checking attachment for issue ${issue.identifier}:`);
-          console.log(`  URL: ${url}`);
-          console.log(`  Title: ${title}`);
-          console.log(`  Subtitle: ${subtitle}`);
-          console.log(`  Subtype: ${subtype}`);
-          console.log(`  Metadata:`, JSON.stringify(metadata, null, 2));
-        }
-        
-        // Check if this is a PR attachment (GitHub/GitLab integration)
-        // PR URLs typically contain 'pull' or 'merge_requests'
-        const isPR = url.includes('/pull/') || 
-                    url.includes('/merge_requests/') ||
-                    url.includes('/pulls/') ||
-                    subtitle.toLowerCase().includes('pull request') ||
-                    subtitle.toLowerCase().includes('merge request') ||
-                    title.toLowerCase().includes('pull request') ||
-                    title.toLowerCase().includes('merge request') ||
-                    subtype?.toLowerCase().includes('pull') ||
-                    subtype?.toLowerCase().includes('merge');
-        
-        if (!isPR) {
-          if (debugMode) {
-            console.log(`  → Not a PR attachment, skipping`);
-          }
-          continue;
-        }
-        
-        if (debugMode) {
-          console.log(`  → This is a PR attachment!`);
-        }
-        
-        // For GitHub: metadata might contain PR info with merged status
-        // For GitLab: similar structure
-        if (metadata) {
-          // Check if it's merged
-          // The exact structure depends on the integration, but typically:
-          // - metadata.state === 'merged' (GitHub/GitLab)
-          // - metadata.merged === true (GitHub)
-          // - metadata.status === 'merged' (some integrations)
-          const isMerged = metadata.state === 'merged' || 
-                          metadata.merged === true || 
-                          metadata.status === 'merged';
-          
-          if (debugMode) {
-            console.log(`  → Merged status from metadata: ${isMerged}`);
-          }
-          
-          if (isMerged) {
-            return true;
-          }
-        } else if (debugMode) {
-          console.log(`  → No metadata available, trying fallback`);
-        }
-        
-        // Fallback: If we can't determine merged status from metadata,
-        // check if the issue is in a "Done" state and has a PR attachment
-        // This is a heuristic - if issue is done and has PR, likely merged
-        const state = await issue.state;
-        const isDoneState = state && (state.name === 'Done' || state.name === 'Completed' || state.name === 'Merged');
-        
-        if (debugMode) {
-          console.log(`  → Issue state: ${state?.name || 'unknown'}`);
-          console.log(`  → Using fallback heuristic: ${isDoneState ? 'LIKELY MERGED' : 'NOT MERGED'}`);
-        }
-        
-        if (isDoneState) {
-          return true;
-        }
-      } catch (attachmentError) {
-        // Skip this attachment if there's an error
-        if (process.env.DEBUG_PR_METADATA === 'true') {
-          console.error(`  → Error checking attachment:`, attachmentError.message);
-        }
-        continue;
-      }
-    }
-    
-    return false;
-  } catch (error) {
-    // If we can't check attachments, return false
-    // This might happen if attachments aren't accessible or integration isn't set up
-    if (process.env.DEBUG_PR_METADATA === 'true') {
-      console.error(`[DEBUG] Error in hasMergedPR:`, error.message);
-    }
-    return false;
-  }
-}
-
-/**
  * Get issue statistics for a user
  */
 async function getUserIssueStats(user, options = {}) {
@@ -251,7 +116,6 @@ async function getUserIssueStats(user, options = {}) {
     assigned: 0,
     created: 0,
     completed: 0,
-    withMergedPRs: 0,
     estimatedPoints: 0,
     totalHandled: 0,
   };
@@ -294,14 +158,10 @@ async function getUserIssueStats(user, options = {}) {
   
   stats.assigned = assignedCount;
   
-  // Check assigned issues for merged PRs, completed status, and sum estimated points
-  let mergedPRCount = 0;
+  // Check assigned issues for completed status and sum estimated points
   let completedCount = 0;
   let estimatedPoints = 0;
   for (const issue of assignedIssuesList) {
-    if (await hasMergedPR(issue)) {
-      mergedPRCount++;
-    }
     // Check if issue is completed
     const state = await issue.state;
     if (state && (state.name === 'Done' || state.name === 'Completed' || state.name === 'Merged' || state.name === 'Canceled')) {
@@ -356,13 +216,10 @@ async function getUserIssueStats(user, options = {}) {
   
   stats.created = createdCount;
   
-  // Check created issues for merged PRs, completed status, and estimated points (avoid double counting if same issue)
+  // Check created issues for completed status and estimated points (avoid double counting if same issue)
   const checkedIssueIds = new Set(assignedIssuesList.map(i => i.id));
   for (const issue of createdIssuesList) {
     if (!checkedIssueIds.has(issue.id)) {
-      if (await hasMergedPR(issue)) {
-        mergedPRCount++;
-      }
       // Check if issue is completed
       const state = await issue.state;
       if (state && (state.name === 'Done' || state.name === 'Completed' || state.name === 'Merged' || state.name === 'Canceled')) {
@@ -380,7 +237,6 @@ async function getUserIssueStats(user, options = {}) {
     }
   }
   
-  stats.withMergedPRs = mergedPRCount;
   stats.completed = completedCount;
   stats.estimatedPoints = estimatedPoints;
   
@@ -467,7 +323,6 @@ async function generateTeamIssuesReport(teamEmails = null, options = {}) {
       totalIssuesAssigned: teamStats.reduce((sum, s) => sum + s.assigned, 0),
       totalIssuesCreated: teamStats.reduce((sum, s) => sum + s.created, 0),
       totalIssuesCompleted: teamStats.reduce((sum, s) => sum + s.completed, 0),
-      totalIssuesWithMergedPRs: teamStats.reduce((sum, s) => sum + s.withMergedPRs, 0),
       totalEstimatedPoints: teamStats.reduce((sum, s) => sum + s.estimatedPoints, 0),
       totalIssuesHandled: teamStats.reduce((sum, s) => sum + s.totalHandled, 0),
     },
@@ -501,7 +356,6 @@ function displayReport(report) {
   console.log(`   Total Issues Assigned: ${report.summary.totalIssuesAssigned}`);
   console.log(`   Total Issues Created: ${report.summary.totalIssuesCreated}`);
   console.log(`   Total Issues Completed: ${report.summary.totalIssuesCompleted}`);
-  console.log(`   Total Issues with Merged PRs: ${report.summary.totalIssuesWithMergedPRs}`);
   console.log(`   Total Estimated Points: ${report.summary.totalEstimatedPoints}`);
   console.log(`   Total Issues Handled: ${report.summary.totalIssuesHandled}`);
   console.log('');
@@ -526,11 +380,10 @@ function displayReport(report) {
     'Assigned'.padStart(12) + 
     'Created'.padStart(12) + 
     'Completed'.padStart(12) + 
-    'Merged PRs'.padStart(12) + 
     'Est. Points'.padStart(12) + 
     'Total'.padStart(12)
   );
-  console.log('   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12 + 12));
+  console.log('   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12));
   
   // Data rows
   report.teamStats.forEach(stats => {
@@ -539,7 +392,6 @@ function displayReport(report) {
       stats.assigned.toString().padStart(12) + 
       stats.created.toString().padStart(12) + 
       stats.completed.toString().padStart(12) + 
-      stats.withMergedPRs.toString().padStart(12) + 
       stats.estimatedPoints.toString().padStart(12) + 
       stats.totalHandled.toString().padStart(12)
     );
@@ -549,18 +401,16 @@ function displayReport(report) {
   const totalAssigned = report.teamStats.reduce((sum, s) => sum + s.assigned, 0);
   const totalCreated = report.teamStats.reduce((sum, s) => sum + s.created, 0);
   const totalCompleted = report.teamStats.reduce((sum, s) => sum + s.completed, 0);
-  const totalMergedPRs = report.teamStats.reduce((sum, s) => sum + s.withMergedPRs, 0);
   const totalEstimatedPoints = report.teamStats.reduce((sum, s) => sum + s.estimatedPoints, 0);
   const totalHandled = report.teamStats.reduce((sum, s) => sum + s.totalHandled, 0);
   
   // Totals row
-  console.log('   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12 + 12));
+  console.log('   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12));
   console.log('   ' + 
     'TOTAL'.padEnd(maxNameLength + 2) + 
     totalAssigned.toString().padStart(12) + 
     totalCreated.toString().padStart(12) + 
     totalCompleted.toString().padStart(12) + 
-    totalMergedPRs.toString().padStart(12) + 
     totalEstimatedPoints.toString().padStart(12) + 
     totalHandled.toString().padStart(12)
   );
@@ -595,7 +445,6 @@ function generateTextReport(report) {
   text += `   Total Issues Assigned: ${report.summary.totalIssuesAssigned}\n`;
   text += `   Total Issues Created: ${report.summary.totalIssuesCreated}\n`;
   text += `   Total Issues Completed: ${report.summary.totalIssuesCompleted}\n`;
-  text += `   Total Issues with Merged PRs: ${report.summary.totalIssuesWithMergedPRs}\n`;
   text += `   Total Estimated Points: ${report.summary.totalEstimatedPoints}\n`;
   text += `   Total Issues Handled: ${report.summary.totalIssuesHandled}\n`;
   text += '\n';
@@ -620,11 +469,10 @@ function generateTextReport(report) {
     'Assigned'.padStart(12) + 
     'Created'.padStart(12) + 
     'Completed'.padStart(12) + 
-    'Merged PRs'.padStart(12) + 
     'Est. Points'.padStart(12) + 
     'Total'.padStart(12) + 
     '\n';
-  text += '   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12 + 12) + '\n';
+  text += '   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12) + '\n';
   
   // Data rows
   report.teamStats.forEach(stats => {
@@ -633,7 +481,6 @@ function generateTextReport(report) {
       stats.assigned.toString().padStart(12) + 
       stats.created.toString().padStart(12) + 
       stats.completed.toString().padStart(12) + 
-      stats.withMergedPRs.toString().padStart(12) + 
       stats.estimatedPoints.toString().padStart(12) + 
       stats.totalHandled.toString().padStart(12) + 
       '\n';
@@ -643,18 +490,16 @@ function generateTextReport(report) {
   const totalAssigned = report.teamStats.reduce((sum, s) => sum + s.assigned, 0);
   const totalCreated = report.teamStats.reduce((sum, s) => sum + s.created, 0);
   const totalCompleted = report.teamStats.reduce((sum, s) => sum + s.completed, 0);
-  const totalMergedPRs = report.teamStats.reduce((sum, s) => sum + s.withMergedPRs, 0);
   const totalEstimatedPoints = report.teamStats.reduce((sum, s) => sum + s.estimatedPoints, 0);
   const totalHandled = report.teamStats.reduce((sum, s) => sum + s.totalHandled, 0);
   
   // Totals row
-  text += '   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12 + 12) + '\n';
+  text += '   ' + '-'.repeat(maxNameLength + 2 + 12 + 12 + 12 + 12 + 12) + '\n';
   text += '   ' + 
     'TOTAL'.padEnd(maxNameLength + 2) + 
     totalAssigned.toString().padStart(12) + 
     totalCreated.toString().padStart(12) + 
     totalCompleted.toString().padStart(12) + 
-    totalMergedPRs.toString().padStart(12) + 
     totalEstimatedPoints.toString().padStart(12) + 
     totalHandled.toString().padStart(12) + 
     '\n';
@@ -1042,6 +887,5 @@ export {
   exportReportToText, 
   exportReportToJSON,
   getUserIssueStats,
-  hasMergedPR,
 };
 

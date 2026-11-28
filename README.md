@@ -35,7 +35,7 @@ Both scripts print a summary to the console and save a text report under `report
 
 ### Team Issues Report (`team_issues_report.js`)
 
-Aggregates issue stats per developer: assigned, created, completed, merged PRs, estimated points, and total handled.
+Aggregates issue stats per developer: assigned, created, completed, estimated points, and total handled.
 
 **Basic usage** — uses `TEAM_EMAILS` from `.env`:
 
@@ -103,7 +103,7 @@ node team_issues_report.js dev1@example.com dev2@example.com --month "November 2
 
 ### Developer Activity Report (`linear_queries_developer.js`)
 
-Detailed activity for a single developer: comments, reactions, issue interactions, issues created/assigned, and merged PR count.
+Detailed activity for a single developer: comments, reactions, issue interactions, issues created/assigned, and issues marked as Done.
 
 **Basic usage:**
 
@@ -176,7 +176,6 @@ node linear_queries_developer.js user@example.com --export
 | `TEAM_EMAILS` | Team report | Comma- or space-separated team emails |
 | `TEAM_DAYS_BACK` | Team report | Default lookback in days (default: 30) |
 | `TEAM_REPORT_ALL_CONFIRM` | Team report | Set to `1` or `yes` to skip `--all` confirmation in non-interactive environments |
-| `DEBUG_PR_METADATA` | Both | Set to `true` to log PR attachment metadata when detecting merged PRs |
 | `USER_EMAIL` | Developer report | Default email when not passed on the command line |
 | `INCLUDE_ARCHIVED_ISSUES` | Developer report | Set to `true` or `1` to include archived issues |
 
