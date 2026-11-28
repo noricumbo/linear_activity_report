@@ -221,6 +221,7 @@ async function getUserIssueStats(user, options = {}) {
   const checkedIssueIds = new Set(assignedIssuesList.map(i => i.id));
   for (const issue of createdIssuesList) {
     if (!checkedIssueIds.has(issue.id)) {
+      checkedIssueIds.add(issue.id);
       // Check if issue is marked as Done
       const state = await issue.state;
       if (state?.name === 'Done') {
@@ -241,9 +242,8 @@ async function getUserIssueStats(user, options = {}) {
   stats.done = doneCount;
   stats.estimatedPoints = estimatedPoints;
   
-  // Total handled = assigned + created (we'll deduplicate if needed)
-  // For now, we'll count them separately and show both
-  stats.totalHandled = stats.assigned + stats.created;
+  // Total handled = unique issues assigned to or created by the user (deduplicated)
+  stats.totalHandled = checkedIssueIds.size;
   
   return stats;
 }
